@@ -1,8 +1,13 @@
-"""API REST du classifier de sentiment (TP3).
-
-Lancer : uvicorn api.main:app --reload
-Doc    : http://localhost:8000/docs
 """
+API REST — Analyse de sentiment et assistant RAG local.
+
+TP3 : classification des sentiments.
+TP7 : recherche documentaire et génération avec citations.
+
+Lancement : uvicorn api.main:app --port 8000
+Documentation : http://localhost:8000/docs
+"""
+
 import logging
 from contextlib import asynccontextmanager
 
@@ -11,29 +16,58 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.model import load_model
 from api.schemas import HealthResponse, PredictRequest, PredictResponse
+from api.rag_router import router as rag_router
+from rag.generate import RagPipeline
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+# Configuration des journaux
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+
 logger = logging.getLogger("sentiment_api")
 
 
+# Cycle de vie de l'application
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Charge le modèle une seule fois, avant la première requête."""
     logger.info("Démarrage de l'API...")
+
+    # Initialisation du modèle de sentiment
     app.state.classifier = load_model()
-    logger.info("Modèle chargé avec succès : %s", app.state.classifier.model_name)
-    yield
-    logger.info("Arrêt de l'API")
+
+    logger.info(
+        "Modèle de sentiment chargé : %s",
+        app.state.classifier.model_name,
+    )
+
+    # Initialisation du pipeline RAG (TP7)
+    logger.info("Initialisation du pipeline RAG...")
+
+    app.state.rag = RagPipeline()
+
+    logger.info("Pipeline RAG initialisé avec succès.")
+
+    try:
+        yield
+    finally:
+        logger.info("Arrêt de l'API.")
 
 
+# Création de l'application FastAPI
 app = FastAPI(
-    title="Sentiment Analysis API",
-    description="Classifie le sentiment d'un avis en français (modèle du TP2).",
+    title="Sentiment Analysis & RAG API",
+    description=(
+        "API de classification des sentiments et assistant "
+        "documentaire RAG avec citations vérifiées."
+    ),
     version="1.0.0",
     lifespan=lifespan,
 )
 
-# CORS : indispensable pour un frontend web (TP5). En production, lister les domaines autorisés.
+
+# Configuration CORS — développement local
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -43,47 +77,91 @@ app.add_middleware(
 )
 
 
+# Intégration des routes RAG (TP7)
+app.include_router(rag_router)
+
+
+# Récupération du modèle de sentiment
 def _classifier():
     clf = getattr(app.state, "classifier", None)
+
     if clf is None:
-        raise HTTPException(status_code=503, detail="Modèle non disponible")
+        raise HTTPException(
+            status_code=503,
+            detail="Modèle de sentiment non disponible",
+        )
+
     return clf
 
 
+# Route d'accueil
 @app.get("/", summary="Accueil")
 async def root():
-    return {"message": "Sentiment Analysis API", "docs": "/docs", "health": "/health"}
+    return {
+        "message": "Sentiment Analysis API",
+        "docs": "/docs",
+        "health": "/health",
+    }
 
 
-@app.get("/health", response_model=HealthResponse, summary="Santé de l'API")
+# Vérification de l'état du modèle de sentiment
+@app.get(
+    "/health",
+    response_model=HealthResponse,
+    summary="Santé de l'API",
+)
 async def health_check():
-    """Répond 200 si le modèle est chargé, 503 sinon. Appelé par les outils de déploiement (TP4)."""
-    return {"status": "OK", "model": _classifier().model_name}
+    return {
+        "status": "OK",
+        "model": _classifier().model_name,
+    }
 
 
-@app.post("/predict", response_model=PredictResponse, summary="Classifier un texte")
+# Prédiction du sentiment
+@app.post(
+    "/predict",
+    response_model=PredictResponse,
+    summary="Classifier un texte",
+)
 async def predict(request: PredictRequest):
-    """Renvoie le sentiment (POSITIVE ou NEGATIVE) et la confiance.
-
-    - 422 : texte vide ou trop long (Pydantic), ou refusé par le modèle
-    - 503 : modèle non chargé
-    - 500 : erreur inattendue (journalisée côté serveur, jamais renvoyée au client)
     """
+    Analyse le sentiment d'un texte.
+
+    422 : texte invalide.
+    503 : modèle non disponible.
+    500 : erreur interne.
+    """
+
     clf = _classifier()
+
     try:
         result = clf.predict(request.text)
-    
+
     except Exception:
         logger.exception("Erreur lors de la prédiction")
+
         raise HTTPException(
             status_code=500,
             detail="Erreur interne du serveur",
         ) from None
-    logger.info("predict: %r -> %s (%.2f)", request.text[:50], result["label"], result["score"])
+
+    logger.info(
+        "Prédiction : %r -> %s (%.2f)",
+        request.text[:50],
+        result["label"],
+        result["score"],
+    )
+
     return result
 
 
+# Lancement direct de l'application
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("api.main:app", host="0.0.0.0", port=8000, log_level="info")
+    uvicorn.run(
+        "api.main:app",
+        host="0.0.0.0",
+        port=8000,
+        log_level="info",
+    )

@@ -40,3 +40,12 @@ htmlcov/
 
 # TP5
 !data/avis_exemple.csv
+
+data/chroma/
+
+# TP7 - RAG datasets
+!data/corpus/
+!data/corpus/*.md
+!data/eval/
+!data/eval/*.jsonl
+data/chroma/
